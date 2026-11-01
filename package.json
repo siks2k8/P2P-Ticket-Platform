@@ -1,0 +1,28 @@
+{
+  "name": "ticket-chain",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@11.25.0",
+  "engines": { "node": ">=24.0.0" },
+  "scripts": {
+    "dev": "tsx scripts/dev.ts",
+    "db:generate": "pnpm --filter @ticket-chain/database generate",
+    "db:push": "pnpm --filter @ticket-chain/database push",
+    "contracts:compile": "tsx packages/contracts/scripts/compile.ts",
+    "contracts:test": "tsx scripts/test-contracts.ts",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm contracts:test",
+    "test:e2e": "playwright test",
+    "test:integration": "tsx --test tests/integration/platform.test.ts",
+    "build": "pnpm db:generate && pnpm --filter @ticket-chain/web build"
+  },
+  "dependencies": { "viem": "2.57.14", "@ticket-chain/database": "workspace:*", "@ticket-chain/shared": "workspace:*", "@ticket-chain/indexer": "workspace:*" },
+  "devDependencies": {
+    "@playwright/test": "1.64.1",
+    "@types/node": "24.10.0",
+    "@electric-sql/pglite": "0.5.14",
+    "@electric-sql/pglite-socket": "0.2.17",
+    "tsx": "4.23.15",
+    "typescript": "5.9.3"
+  }
+}

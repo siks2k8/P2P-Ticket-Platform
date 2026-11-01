@@ -1,0 +1,77 @@
+generator client {
+  provider = "prisma-client-js"
+  engineType = "client"
+}
+datasource db {
+  provider = "postgresql"
+  url = env("DATABASE_URL")
+}
+model ChainEvent {
+  key          String @id
+  instanceId   String
+  chainEventId Int
+  organizer    String
+  saleEndsAt   DateTime
+  startsAt     DateTime
+  endsAt       DateTime
+  settlementAt DateTime
+  state        Int @default(0)
+  title        String @default("새 행사")
+  category     String @default("공연")
+  location     String @default("장소 미등록")
+  description  String @default("")
+  posterTitle  String @default("LIVE")
+  theme        String @default("orange")
+  @@unique([instanceId, chainEventId])
+}
+model Ticket {
+  key         String @id
+  instanceId  String
+  ticketId    Int
+  eventId     Int
+  owner       String
+  used        Boolean @default(false)
+  listingId   Int?
+  seller      String?
+  price       String?
+  primary     Boolean @default(false)
+  @@unique([instanceId, ticketId])
+  @@index([instanceId, owner])
+}
+model Trade {
+  key         String @id
+  instanceId  String
+  tradeId     Int
+  eventId     Int
+  ticketId    Int
+  buyer       String
+  seller      String
+  gross       String
+  fee         String
+  status      Int @default(0)
+  txHash      String
+  createdAt   DateTime
+  @@unique([instanceId, tradeId])
+  @@index([instanceId, buyer])
+}
+model IndexedLog {
+  key        String @id
+  instanceId String
+  block      BigInt
+  blockHash  String
+}
+model SyncCursor {
+  instanceId String @id
+  block      BigInt
+  blockHash  String
+  updatedAt  DateTime @updatedAt
+}
+model LoginNonce {
+  nonce      String @id
+  expiresAt  DateTime
+}
+model Session {
+  tokenHash  String @id
+  address    String
+  expiresAt  DateTime
+}

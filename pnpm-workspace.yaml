@@ -1,0 +1,22 @@
+packages:
+  - apps/*
+  - packages/*
+allowBuilds:
+  '@embedded-postgres/darwin-arm64': true
+  '@prisma/client': true
+  '@prisma/engines': true
+  esbuild: true
+  prisma: true
+  embedded-postgres: true
+  sharp: true
+minimumReleaseAgeExclude:
+  - viem@2.57.14
+  - '@electric-sql/pglite-age@0.0.15'
+  - '@electric-sql/pglite-pg_hashids@0.0.15'
+  - '@electric-sql/pglite-pg_ivm@0.0.15'
+  - '@electric-sql/pglite-pg_textsearch@0.0.16'
+  - '@electric-sql/pglite-pg_uuidv7@0.0.15'
+  - '@electric-sql/pglite-pgtap@0.0.15'
+  - '@electric-sql/pglite-pgvector@0.0.15'
+  - '@electric-sql/pglite-socket@0.2.17'
+  - '@electric-sql/pglite@0.5.14'

@@ -1,0 +1,6 @@
+{
+  "name": "@ticket-chain/indexer", "private": true, "type": "module",
+  "exports": { ".": "./src/sync.ts" },
+  "scripts": { "dev": "tsx src/worker.ts", "typecheck": "tsc -p tsconfig.json" },
+  "dependencies": { "@ticket-chain/database": "workspace:*", "@ticket-chain/shared": "workspace:*", "viem": "2.57.14" }
+}

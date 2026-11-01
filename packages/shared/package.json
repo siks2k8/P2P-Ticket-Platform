@@ -1,0 +1,6 @@
+{
+  "name": "@ticket-chain/shared", "private": true, "type": "module",
+  "exports": { ".": "./src/index.ts", "./abi": "./src/abi.ts" },
+  "scripts": { "typecheck": "tsc -p tsconfig.json" },
+  "dependencies": { "viem": "2.57.14" }
+}
