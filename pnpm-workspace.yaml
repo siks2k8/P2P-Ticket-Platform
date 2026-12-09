@@ -9,6 +9,7 @@ allowBuilds:
   prisma: true
   embedded-postgres: true
   sharp: true
+  '@reown/appkit': false
 minimumReleaseAgeExclude:
   - viem@2.57.14
   - '@electric-sql/pglite-age@0.0.15'

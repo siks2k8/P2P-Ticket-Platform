@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createPublicClient, createWalletClient, http, parseEther, type Abi, type Address } from "viem";
+import { createPublicClient, createWalletClient, http, keccak256, parseEther, toHex, type Abi, type Address } from "viem";
 import { mnemonicToAccount } from "viem/accounts";
 import { hardhat } from "viem/chains";
 import { compile } from "../scripts/compile.js";
@@ -30,7 +30,7 @@ async function fixture(price = parseEther("0.01")) {
   await write(admin, "createEvent", [now + 3600n, now + 4000n, now + 4400n, settlement]);
   await write(admin, "issueTicket", [1n, price]);
   const invariant = async () => assert.equal(await chain.getBalance({ address }), await read<bigint>("totalEscrow") + await read<bigint>("totalCredits"));
-  return { address, write, read, reject, invariant, price, settlement };
+  return { address, write, read, reject, invariant, price, settlement, startsAt: now + 4000n, saleEndsAt: now + 3600n };
 }
 
 test("initial purchase moves ownership and escrows only the displayed price", async () => {
@@ -147,4 +147,82 @@ test("fee integer boundaries preserve every wei and all liabilities", async () =
     assert.equal(await f.read("totalCredits"), price);
     await f.invariant();
   }
+});
+
+test("general refund voids the ticket, cancels its listing, and credits the buyer once", async () => {
+  const f = await fixture();
+  await f.write(alice, "buy", [1n, f.price], f.price);
+  await f.write(alice, "listForResale", [1n, f.price * 2n]);
+  assert.equal(await f.read("canRefundPurchase", [1n, alice.account.address]), true);
+  await f.reject(bob, "refundPurchase", [1n]);
+  await f.write(alice, "refundPurchase", [1n]);
+  assert.equal(await f.read("activeListing", [1n]), 0n);
+  assert.equal(await f.read("credits", [alice.account.address]), f.price);
+  await assert.rejects(f.read("ownerOf", [1n]));
+  await f.reject(bob, "buy", [2n, f.price * 2n], f.price * 2n);
+  await f.write(admin, "cancelEvent", [1n]);
+  await f.reject(alice, "claimRefund", [1n]);
+  await f.reject(alice, "refundPurchase", [1n]);
+  await f.invariant();
+});
+
+test("resold tickets and purchases after the sale deadline fail general refund eligibility", async () => {
+  const f = await fixture();
+  await f.write(alice, "buy", [1n, f.price], f.price);
+  await f.write(alice, "listForResale", [1n, f.price]);
+  await f.write(bob, "buy", [2n, f.price], f.price);
+  await f.reject(alice, "refundPurchase", [1n]);
+  await f.reject(bob, "refundPurchase", [2n]);
+  await f.write(admin, "issueTicket", [1n, f.price]);
+  await f.write(alice, "buy", [3n, f.price], f.price);
+  await chain.request({ method: "evm_setNextBlockTimestamp" as never, params: [Number(f.saleEndsAt)] as never });
+  await chain.request({ method: "evm_mine" as never });
+  await f.reject(alice, "refundPurchase", [3n]);
+  await f.invariant();
+});
+
+test("organizer role is required to create or issue tickets, including after revocation", async () => {
+  const f = await fixture();
+  const role = keccak256(toHex("ORGANIZER_ROLE"));
+  const times = [f.saleEndsAt, f.startsAt, f.startsAt + 400n, f.settlement];
+  await f.reject(alice, "createEvent", times);
+  await f.reject(alice, "grantRole", [role, alice.account.address]);
+  await f.write(admin, "grantRole", [role, alice.account.address]);
+  await f.write(alice, "createEvent", times);
+  await f.reject(alice, "issueTicket", [1n, f.price]);
+  await f.write(alice, "issueTicket", [2n, f.price]);
+  await f.write(admin, "revokeRole", [role, alice.account.address]);
+  await f.reject(alice, "issueTicket", [2n, f.price]);
+  await f.reject(alice, "createEvent", times);
+});
+
+test("event inspectors admit only the current owner's unexpired QR once", async () => {
+  const f = await fixture();
+  await f.write(alice, "buy", [1n, f.price], f.price);
+  await f.write(alice, "listForResale", [1n, f.price]);
+  await f.write(bob, "buy", [2n, f.price], f.price);
+  await f.reject(alice, "setInspector", [1n, alice.account.address, true]);
+  await f.write(admin, "setInspector", [1n, admin.account.address, true]);
+  await f.write(admin, "setInspector", [1n, treasury.account.address, true]);
+  const domain = { name: "Ticket Chain Admission", version: "1", chainId: hardhat.id, verifyingContract: f.address };
+  const types = { Admission: [{ name: "eventId", type: "uint256" }, { name: "ticketId", type: "uint256" },
+    { name: "expiresAt", type: "uint64" }, { name: "nonce", type: "bytes16" }] } as const;
+  const args = async (actor: typeof admin, expiresAt: bigint) => {
+    const nonce = toHex(1, { size: 16 });
+    const message = { eventId: 1n, ticketId: 1n, expiresAt, nonce };
+    const signature = await actor.signTypedData({ domain, types, primaryType: "Admission", message });
+    return [message.eventId, message.ticketId, expiresAt, nonce, signature];
+  };
+  const valid = await args(bob, f.startsAt + 90n);
+  await f.reject(admin, "useTicket", valid);
+  await chain.request({ method: "evm_setNextBlockTimestamp" as never, params: [Number(f.startsAt)] as never });
+  await chain.request({ method: "evm_mine" as never });
+  await f.reject(alice, "useTicket", valid);
+  await f.reject(admin, "useTicket", await args(alice, f.startsAt + 90n));
+  await f.reject(admin, "useTicket", await args(bob, f.startsAt - 1n));
+  const results = await Promise.allSettled([admin, treasury].map(actor => actor.writeContract({ address: f.address, abi,
+    functionName: "useTicket", args: valid, gas: 500000n }).then(hash => chain.waitForTransactionReceipt({ hash }))));
+  assert.equal(results.filter(result => result.status === "fulfilled" && result.value.status === "success").length, 1);
+  assert.deepEqual(await f.read("ticketInfo", [1n]), [1n, true]);
+  await f.reject(admin, "useTicket", valid);
 });

@@ -5,7 +5,9 @@ const nextConfig: NextConfig = {
   serverExternalPackages: ["@ticket-chain/database", "@prisma/client", "@prisma/adapter-pg"],
   poweredByHeader: false,
   distDir: process.env.NEXT_DIST_DIR ?? ".next",
-  webpack(config, { isServer }) {
+  webpack(config, { dir, isServer }) {
+    const source = process.env.NEXT_PUBLIC_PRIVY_APP_ID ? "email-wallet-privy.jsx" : "email-wallet-disabled.tsx";
+    config.resolve.alias["ticket-email-wallet-provider$"] = path.join(dir, "src/components", source);
     config.watchOptions = { ...config.watchOptions, poll: 1000, aggregateTimeout: 200 };
     if (isServer) {
       const databaseFile = path.join(process.env.TICKET_ROOT ?? path.resolve(process.cwd(), "../.."), "packages/database/dist/index.js");

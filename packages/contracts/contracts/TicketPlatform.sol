@@ -4,10 +4,14 @@ pragma solidity ^0.8.24;
 import {ERC721} from "@openzeppelin/contracts/token/ERC721/ERC721.sol";
 import {AccessControl} from "@openzeppelin/contracts/access/AccessControl.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
+import {EIP712} from "@openzeppelin/contracts/utils/cryptography/EIP712.sol";
+import {SignatureChecker} from "@openzeppelin/contracts/utils/cryptography/SignatureChecker.sol";
 
 /// @notice Test-ETH ticket marketplace. Every purchase stays escrowed until cancellation or settlement.
-contract TicketPlatform is ERC721, AccessControl, ReentrancyGuard {
+contract TicketPlatform is ERC721, AccessControl, ReentrancyGuard, EIP712 {
     bytes32 public constant ORGANIZER_ROLE = keccak256("ORGANIZER_ROLE");
+    bytes32 private constant ADMISSION_TYPEHASH = keccak256("Admission(uint256 eventId,uint256 ticketId,uint64 expiresAt,bytes16 nonce)");
+    uint64 public constant MAX_ADMISSION_VALIDITY = 180;
     uint256 public constant FEE_BPS = 25;
     address public immutable treasury;
     uint256 public eventCount;
@@ -39,6 +43,9 @@ contract TicketPlatform is ERC721, AccessControl, ReentrancyGuard {
     mapping(uint256 => Trade) public trades;
     mapping(uint256 => uint256) public activeListing;
     mapping(address => uint256) public credits;
+    mapping(uint256 => mapping(address => bool)) public inspectors;
+    mapping(uint256 => uint256) public latestTradeId;
+    mapping(uint256 => uint256) public primaryTradeId;
 
     error InvalidInput();
     error NotAuthorized();
@@ -48,6 +55,10 @@ contract TicketPlatform is ERC721, AccessControl, ReentrancyGuard {
     error IncorrectPayment();
     error DirectTransferDisabled();
     error TransferFailed();
+    error AdmissionClosed();
+    error AdmissionExpired();
+    error InvalidAdmission();
+    error AlreadyUsed();
 
     event EventCreated(uint256 indexed eventId, address indexed organizer, uint64 saleEndsAt, uint64 startsAt, uint64 endsAt, uint64 settlementAt);
     event TicketIssued(uint256 indexed ticketId, uint256 indexed eventId, address indexed owner);
@@ -59,8 +70,11 @@ contract TicketPlatform is ERC721, AccessControl, ReentrancyGuard {
     event TradeRefunded(uint256 indexed tradeId, address indexed buyer, uint256 amount);
     event TradeDistributed(uint256 indexed tradeId, address indexed seller, uint256 net, uint256 fee);
     event Withdrawal(address indexed recipient, uint256 amount);
+    event InspectorUpdated(uint256 indexed eventId, address indexed inspector, bool approved);
+    event TicketUsed(uint256 indexed ticketId, uint256 indexed eventId, address indexed inspector);
+    event TicketVoided(uint256 indexed ticketId, uint256 indexed eventId);
 
-    constructor(address admin, address treasury_) ERC721("Ticket Chain", "TICKET") {
+    constructor(address admin, address treasury_) ERC721("Ticket Chain", "TICKET") EIP712("Ticket Chain Admission", "1") {
         if (admin == address(0) || treasury_ == address(0)) revert InvalidInput();
         treasury = treasury_;
         _grantRole(DEFAULT_ADMIN_ROLE, admin);
@@ -80,7 +94,7 @@ contract TicketPlatform is ERC721, AccessControl, ReentrancyGuard {
         emit EventCreated(id, msg.sender, saleEndsAt, startsAt, endsAt, settlementAt);
     }
 
-    function issueTicket(uint256 eventId, uint256 price) external returns (uint256 id) {
+    function issueTicket(uint256 eventId, uint256 price) external onlyRole(ORGANIZER_ROLE) returns (uint256 id) {
         EventInfo storage info = eventInfo[eventId];
         if (info.organizer != msg.sender) revert NotAuthorized();
         _requireSale(eventId);
@@ -130,9 +144,32 @@ contract TicketPlatform is ERC721, AccessControl, ReentrancyGuard {
         // Integer division rounds the platform fee down; the remainder belongs to the seller.
         uint256 fee = msg.value * FEE_BPS / 10_000;
         trades[tradeId] = Trade(listing.ticketId, eventId, msg.sender, listing.seller, msg.value, fee, TradeState.Escrowed);
+        latestTradeId[listing.ticketId] = tradeId;
+        if (listing.primary) primaryTradeId[listing.ticketId] = tradeId;
         totalEscrow += msg.value;
         _transfer(listing.seller, msg.sender, listing.ticketId);
         emit Purchased(tradeId, listing.ticketId, eventId, listingId, msg.sender, listing.seller, msg.value, fee);
+    }
+
+    function setInspector(uint256 eventId, address inspector, bool approved) external onlyRole(DEFAULT_ADMIN_ROLE) {
+        if (eventInfo[eventId].organizer == address(0) || inspector == address(0)) revert InvalidInput();
+        inspectors[eventId][inspector] = approved;
+        emit InspectorUpdated(eventId, inspector, approved);
+    }
+
+    function useTicket(uint256 eventId, uint256 ticketId, uint64 expiresAt, bytes16 nonce, bytes calldata signature) external {
+        if (!inspectors[eventId][msg.sender]) revert NotAuthorized();
+        TicketInfo storage ticket = ticketInfo[ticketId];
+        if (ticket.eventId != eventId || latestTradeId[ticketId] == 0) revert InvalidAdmission();
+        if (ticket.used) revert AlreadyUsed();
+        EventInfo storage info = eventInfo[eventId];
+        if (info.state != EventState.Active || block.timestamp < info.startsAt || block.timestamp >= info.endsAt) revert AdmissionClosed();
+        if (block.timestamp >= expiresAt || expiresAt > block.timestamp + MAX_ADMISSION_VALIDITY) revert AdmissionExpired();
+        bytes32 digest = _hashTypedDataV4(keccak256(abi.encode(ADMISSION_TYPEHASH, eventId, ticketId, expiresAt, nonce)));
+        address owner = _ownerOf(ticketId);
+        if (owner == address(0) || !SignatureChecker.isValidSignatureNow(owner, digest, signature)) revert InvalidAdmission();
+        ticket.used = true;
+        emit TicketUsed(ticketId, eventId, msg.sender);
     }
 
     function cancelEvent(uint256 eventId) external onlyRole(DEFAULT_ADMIN_ROLE) {
@@ -154,9 +191,37 @@ contract TicketPlatform is ERC721, AccessControl, ReentrancyGuard {
         Trade storage trade = trades[tradeId];
         if (trade.buyer != msg.sender) revert NotAuthorized();
         if (trade.state != TradeState.Escrowed || eventInfo[trade.eventId].state != EventState.Cancelled) revert InvalidState();
+        _refund(tradeId, trade);
+    }
+
+    function canRefundPurchase(uint256 tradeId, address buyer) public view returns (bool) {
+        Trade storage trade = trades[tradeId];
+        EventInfo storage info = eventInfo[trade.eventId];
+        return tradeId != 0 && trade.buyer == buyer && trade.state == TradeState.Escrowed
+            && info.state == EventState.Active && block.timestamp < info.saleEndsAt
+            && primaryTradeId[trade.ticketId] == tradeId && latestTradeId[trade.ticketId] == tradeId
+            && !ticketInfo[trade.ticketId].used && _ownerOf(trade.ticketId) == buyer;
+    }
+
+    function refundPurchase(uint256 tradeId) external {
+        Trade storage trade = trades[tradeId];
+        if (trade.buyer != msg.sender) revert NotAuthorized();
+        if (!canRefundPurchase(tradeId, msg.sender)) revert InvalidState();
+        uint256 listingId = activeListing[trade.ticketId];
+        if (listingId != 0) {
+            listings[listingId].active = false;
+            activeListing[trade.ticketId] = 0;
+            emit ListingCancelled(listingId, trade.ticketId);
+        }
+        _burn(trade.ticketId);
+        emit TicketVoided(trade.ticketId, trade.eventId);
+        _refund(tradeId, trade);
+    }
+
+    function _refund(uint256 tradeId, Trade storage trade) private {
         trade.state = TradeState.Refunded;
-        _credit(msg.sender, trade.gross);
-        emit TradeRefunded(tradeId, msg.sender, trade.gross);
+        _credit(trade.buyer, trade.gross);
+        emit TradeRefunded(tradeId, trade.buyer, trade.gross);
     }
 
     function claimSettlement(uint256 tradeId) external {

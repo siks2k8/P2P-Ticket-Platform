@@ -16,6 +16,8 @@ model ChainEvent {
   endsAt       DateTime
   settlementAt DateTime
   state        Int @default(0)
+  onChain      Boolean @default(true)
+  creationTxHash String?
   title        String @default("새 행사")
   category     String @default("공연")
   location     String @default("장소 미등록")
@@ -74,4 +76,14 @@ model Session {
   tokenHash  String @id
   address    String
   expiresAt  DateTime
+  loginMethod String @default("wallet")
+  walletAccountId String?
+  walletAccount WalletAccount? @relation(fields: [walletAccountId], references: [id], onDelete: Cascade)
+}
+model WalletAccount {
+  id           String @id @default(cuid())
+  address      String @unique
+  privySubject String? @unique
+  createdAt    DateTime @default(now())
+  sessions     Session[]
 }

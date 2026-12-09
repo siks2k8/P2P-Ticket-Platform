@@ -4,14 +4,20 @@ import path from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import { cookies } from "next/headers";
 import { createPublicClient, http } from "viem";
-import { hardhat } from "viem/chains";
+import { ticketChain } from "@ticket-chain/shared";
 import { db } from "@ticket-chain/database";
 import type { Deployment, EventView, TicketView, TradeView } from "@ticket-chain/shared";
+import { ticketAbi } from "@ticket-chain/shared/abi";
+import { ADMIN_ROLE, ORGANIZER_ROLE } from "./operations";
 
-export const chain = createPublicClient({ chain: hardhat, transport: http(process.env.RPC_URL ?? "http://127.0.0.1:8545") });
+const network = ticketChain(process.env.NEXT_PUBLIC_CHAIN_ID);
+export const chain = createPublicClient({ chain: network, transport: http(process.env.RPC_URL ?? network.rpcUrls.default.http[0]) });
 export function deployment(): Deployment {
   const root = process.env.TICKET_ROOT ?? path.resolve(process.cwd(), "../..");
-  return JSON.parse(fs.readFileSync(path.join(root, ".local/deployment.json"), "utf8"));
+  const file = path.resolve(root, process.env.TICKET_DEPLOYMENT_FILE ?? ".local/deployment.json");
+  const config: Deployment = JSON.parse(fs.readFileSync(file, "utf8"));
+  if (config.chainId !== network.id) throw new ApiError(503, "티켓 네트워크와 계약 설정이 일치하지 않습니다.");
+  return config;
 }
 export const origin = () => process.env.APP_ORIGIN ?? "http://localhost:3000";
 export function requireOrigin(request: Request) {
@@ -37,16 +43,32 @@ export async function requireSession() {
   if (!found) throw new ApiError(401, "지갑으로 로그인해 주세요.");
   return found;
 }
-export async function createSession(address: string) {
+export async function operatorRoles(address: string) {
+  const { address: contract } = deployment();
+  const hasRole = (role: typeof ADMIN_ROLE) => chain.readContract({ address: contract, abi: ticketAbi, functionName: "hasRole", args: [role, address as `0x${string}`] });
+  const [admin, organizer] = await Promise.all([hasRole(ADMIN_ROLE), hasRole(ORGANIZER_ROLE)]);
+  return { admin, organizer };
+}
+export async function requireOperator(role: "admin" | "organizer") {
+  const user = await requireSession();
+  if (!(await operatorRoles(user.address))[role]) throw new ApiError(403, "이 작업을 처리할 권한이 없습니다.");
+  return user;
+}
+export async function createSession(address: string, accountId: string, loginMethod: "wallet" | "email" = "wallet", until = Infinity) {
   const token = randomBytes(32).toString("hex");
-  const expiresAt = new Date(Date.now() + 8 * 3600_000);
-  await db.session.create({ data: { tokenHash: tokenHash(token), address: address.toLowerCase(), expiresAt } });
-  (await cookies()).set("ticket_session", token, { httpOnly: true, sameSite: "lax", secure: new URL(origin()).protocol === "https:", path: "/", expires: expiresAt });
+  const expiresAt = new Date(Math.min(Date.now() + 8 * 3600_000, until));
+  const jar = await cookies();
+  const previous = jar.get("ticket_session")?.value;
+  await db.$transaction([
+    db.session.create({ data: { tokenHash: tokenHash(token), address: address.toLowerCase(), walletAccountId: accountId, loginMethod, expiresAt } }),
+    ...(previous ? [db.session.deleteMany({ where: { tokenHash: tokenHash(previous) } })] : []),
+  ]);
+  jar.set("ticket_session", token, { httpOnly: true, sameSite: "lax", secure: new URL(origin()).protocol === "https:", path: "/", expires: expiresAt });
 }
 export async function readEvents(): Promise<EventView[]> {
   const { instanceId } = deployment();
   const [events, tickets] = await Promise.all([
-    db.chainEvent.findMany({ where: { instanceId }, orderBy: { chainEventId: "asc" } }),
+    db.chainEvent.findMany({ where: { instanceId, onChain: true }, orderBy: { chainEventId: "asc" } }),
     db.ticket.findMany({ where: { instanceId, listingId: { not: null }, used: false } }),
   ]);
   return events.map(event => {
@@ -61,7 +83,12 @@ export async function readTickets(where: { eventId?: number; owner?: string }): 
   return tickets.map(t => ({ id: String(t.ticketId), eventId: String(t.eventId), owner: t.owner, used: t.used, listing: t.listingId && t.seller && t.price ? { id: String(t.listingId), seller: t.seller, price: t.price, primary: t.primary } : null }));
 }
 export async function readTrades(address: string): Promise<TradeView[]> {
-  const { instanceId } = deployment();
+  const { instanceId, address: contract } = deployment();
   const trades = await db.trade.findMany({ where: { instanceId, OR: [{ buyer: address }, { seller: address }] }, orderBy: { tradeId: "desc" } });
-  return trades.map(t => ({ id: String(t.tradeId), eventId: String(t.eventId), ticketId: String(t.ticketId), buyer: t.buyer, seller: t.seller, gross: t.gross, fee: t.fee, status: t.status, txHash: t.txHash, createdAt: t.createdAt.toISOString() }));
+  return Promise.all(trades.map(async t => {
+    const canRequestRefund = t.status === 0 && t.buyer === address && await chain.readContract({
+      address: contract, abi: ticketAbi, functionName: "canRefundPurchase", args: [BigInt(t.tradeId), address as `0x${string}`],
+    }).catch(() => false);
+    return { id: String(t.tradeId), eventId: String(t.eventId), ticketId: String(t.ticketId), buyer: t.buyer, seller: t.seller, gross: t.gross, fee: t.fee, status: t.status, txHash: t.txHash, createdAt: t.createdAt.toISOString(), canRequestRefund };
+  }));
 }

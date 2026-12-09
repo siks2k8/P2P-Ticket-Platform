@@ -163,6 +163,11 @@ input:read-only { background:#f8fafc; }
 .checkbox-row input { width:16px;height:16px;min-height:0;accent-color:var(--orange);margin-top:3px; }
 .transaction-card { display:flex;flex-direction:column;gap:16px; }
 .transaction-meta { display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap; }
+.evidence-list { display:grid;gap:10px;list-style:none;margin:0;padding:0; }
+.evidence-list li { border-top:1px solid var(--border);padding-top:10px; }
+.evidence-list li p { margin-top:5px;line-height:1.6; }
+.evidence-list .transaction-meta { gap:6px 12px; }
+.evidence-list .badge { white-space:normal; }
 .metric-bar { display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin-bottom:28px; }
 .metric { background:#fff;border:1px solid #e3e8ee;border-radius:16px;padding:20px 24px; }
 .metric strong { display:block;font-size:24px;font-weight:700;margin-top:6px; }
@@ -197,3 +202,13 @@ footer > span,footer > a { display:flex;align-items:center;gap:5px; }
 @media(max-width:1150px) { .app-shell { padding:32px; }.header { gap:18px; }.header nav { gap:18px; }.events-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }.poster.small { height:200px; }.poster.small strong { max-width:90%;font-size:36px; }.split { gap:24px; }.ticket-row { padding:16px;gap:12px; }.ticket-row-actions { max-width:110px; }.detail-grid { gap:24px; }.poster strong { font-size:48px; } }
 @media(max-width:760px) { .app-shell { padding:16px; }.header { flex-wrap:wrap;padding:16px;gap:16px; }.brand { font-size:16px;flex:1; }.header nav { order:3;width:100%;flex-basis:100%;justify-content:space-between;border-top:1px solid #f0ece7;padding-top:12px;gap:10px; }.header nav a { font-size:12px; }.environment { font-size:8px;letter-spacing:.3px;gap:5px; }.environment-divider { margin:0; }h1 { font-size:27px;letter-spacing:-1px; }h2 { font-size:21px; }.page-title { padding:24px 0; }.page-title p { font-size:13px;line-height:1.9; }.events-grid { gap:12px;margin-bottom:20px; }.poster.small { height:156px;min-height:156px;padding:14px; }.poster.small strong { font-size:25px;letter-spacing:-1px; }.event-card-content { padding:14px 12px;gap:6px; }.event-card-content h2 { font-size:15px; }.event-card-content p { font-size:10px; }.card-bottom { align-items:start;flex-direction:column;gap:4px;padding-top:8px; }.price { font-size:14px; }.badge { font-size:10px;padding:5px 9px; }.search-form { gap:8px; }.search-form .button { min-width:64px;padding:10px 14px; }.filters { gap:8px;margin-bottom:20px; }.filter { padding:6px 14px;font-size:12px; }.panel { padding:20px; }.split,.detail-grid { grid-template-columns:1fr;gap:20px; }.detail-grid > div:first-child .poster { min-height:300px; }.poster strong { font-size:48px; }.trust-note { padding:18px;gap:12px; }.trust-note strong { font-size:13px; }.trust-note p { font-size:11px; }.metric-bar { grid-template-columns:1fr;gap:10px; }.metric { display:flex;align-items:center;justify-content:space-between;padding:16px 20px; }.metric strong { margin:0;font-size:20px; }.ticket-row { flex-wrap:wrap; }.ticket-row-body { flex-basis:calc(100% - 40px); }.ticket-stripe { min-height:60px; }.ticket-row-actions { flex-direction:row;max-width:none;width:100%;justify-content:flex-end;align-items:center; }.transaction-toast { left:16px;right:16px;bottom:16px;max-width:none; }.transaction-meta h3 { font-size:16px; }.form-grid { grid-template-columns:1fr; }.step > .badge { display:none; }footer { flex-wrap:wrap;font-size:9px;gap:12px;margin-top:24px;padding-top:24px; }footer > span:nth-child(2) { display:none; }.wallet-button { font-size:12px;padding:8px 10px; }.dialog-content { padding:24px; } }
 @media(prefers-reduced-motion:reduce) { *,*::before,*::after { animation:none!important;transition:none!important;scroll-behavior:auto!important; } }
+
+.action-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.check-in-panel { width: min(100%, 560px); margin-inline: auto; }
+.scan-preview { width: 100%; max-height: 400px; border-radius: 12px; background: #101620; object-fit: contain; }
+.admission-display { grid-column: 1 / -1; flex: 0 0 100%; align-items: center; padding: 16px; text-align: center; }
+.admission-display img { width: min(100%, 240px); height: auto; margin-inline: auto; border-radius: 8px; }
+.ticket-row:has(.admission-display) { flex-wrap: wrap; }
+.poster-preview { max-width: 100%; max-height: 180px; align-self: start; border-radius: 8px; object-fit: contain; }
+.poster-evidence dt { font-weight: 650; }
+.poster-evidence dd { margin: 2px 0 0; }

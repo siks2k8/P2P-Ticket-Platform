@@ -1,11 +1,16 @@
 import { NextResponse } from "next/server";
 import { randomBytes } from "node:crypto";
 import { cookies } from "next/headers";
-import { isAddress, type Hex } from "viem";
+import { isAddress, maxUint256, type Hex } from "viem";
 import { parseSiweMessage } from "viem/siwe";
 import { ticketAbi } from "@ticket-chain/shared/abi";
+import { localChain } from "@ticket-chain/shared";
 import { db } from "@ticket-chain/database";
-import { ApiError, body, chain, createSession, deployment, origin, readEvents, readTickets, readTrades, requireOrigin, requireSession, session, tokenHash } from "@/lib/server";
+import { verifyEmailWallet } from "@/lib/privy-auth";
+import { ApiError, body, chain, createSession, deployment, operatorRoles, origin, readEvents, readTickets, readTrades, requireOperator, requireOrigin, requireSession, session, tokenHash } from "@/lib/server";
+import { explainEvidence, extractPoster, summarizeReview } from "@/lib/operations-ai";
+import { readTradeTimeline, verifyPurchase } from "@/lib/ticket-evidence";
+import { reviewView, tradeReviewCandidates } from "@/lib/trade-review";
 
 export const dynamic = "force-dynamic";
 const json = (value: unknown, status = 200) => NextResponse.json(value, { status, headers: { "cache-control": "no-store" } });
@@ -21,7 +26,7 @@ async function handle(request: Request, context: { params: Promise<{ path: strin
       const [head, cursor, chainId] = await Promise.all([chain.getBlockNumber({ cacheTime: 0 }), db.syncCursor.findUnique({ where: { instanceId: config.instanceId } }), chain.getChainId()]);
       await db.$queryRaw`SELECT 1`;
       const lag = cursor ? head - cursor.block : head;
-      const healthy = chainId === config.chainId && lag <= 2n;
+      const healthy = chainId === config.chainId && lag <= (chainId === localChain.id ? 2n : 4n);
       return json({ ok: healthy, chainId, head: head.toString(), indexedBlock: cursor?.block.toString() ?? null, lag: lag.toString(), syncedAt: cursor?.updatedAt, database: "connected" }, healthy ? 200 : 503);
     }
     if (method === "GET" && route === "events") return json({ events: await readEvents() });
@@ -29,6 +34,22 @@ async function handle(request: Request, context: { params: Promise<{ path: strin
       const event = (await readEvents()).find(e => e.id === segments[1]);
       if (!event) throw new ApiError(404, "행사를 찾을 수 없습니다.");
       return json({ event, tickets: await readTickets({ eventId: Number(event.id) }) });
+    }
+    if (segments.length === 5 && segments[0] === "events" && segments[2] === "tickets" && segments[4] === "verification") {
+      const user = await requireSession();
+      const [, eventId, , ticketId] = segments;
+      const params = new URL(request.url).searchParams;
+      const listingId = params.get("listingId") ?? "";
+      const price = params.get("price") ?? "";
+      if (![eventId, ticketId, listingId].every(id => /^[1-9]\d{0,8}$/.test(id)) ||
+          !/^[1-9]\d{0,77}$/.test(price) || BigInt(price) > maxUint256) {
+        throw new ApiError(400, "검증하려는 티켓과 판매 정보를 확인해 주세요.");
+      }
+      const evidence = await verifyPurchase({
+        eventId: BigInt(eventId), ticketId: BigInt(ticketId), listingId: BigInt(listingId),
+        expectedPrice: BigInt(price), buyer: user.address,
+      });
+      return json(method === "POST" ? await explainEvidence(evidence, "purchase") : evidence);
     }
     if (method === "GET" && route === "auth/nonce") {
       // Issuance is bound to a short-lived HttpOnly cookie; other origins cannot replace it via fetch.
@@ -56,11 +77,44 @@ async function handle(request: Request, context: { params: Promise<{ path: strin
       if (!verified) throw new ApiError(401, "지갑 서명을 확인할 수 없습니다.");
       const consumed = await db.loginNonce.deleteMany({ where: { nonce, expiresAt: { gt: new Date() } } });
       if (consumed.count !== 1) throw new ApiError(401, "이미 사용한 로그인 요청입니다.");
-      await createSession(parsed.address);
+      const address = parsed.address.toLowerCase();
+      const account = await db.walletAccount.upsert({ where: { address }, create: { address }, update: {} });
+      await createSession(address, account.id);
       (await cookies()).delete("ticket_nonce");
-      return json({ address: parsed.address.toLowerCase() });
+      return json({ address, loginMethod: "wallet" });
     }
-    if (method === "GET" && route === "auth/me") return json({ address: (await session())?.address ?? null });
+    if (method === "POST" && route === "auth/email-wallet") {
+      const appId = process.env.NEXT_PUBLIC_PRIVY_APP_ID;
+      const verificationKey = process.env.PRIVY_VERIFICATION_KEY;
+      if (!appId || !verificationKey) throw new ApiError(503, "이메일 로그인이 아직 준비되지 않았습니다.");
+      const { accessToken, identityToken, address } = await body(request);
+      if (typeof accessToken !== "string" || typeof identityToken !== "string" || typeof address !== "string") {
+        throw new ApiError(400, "이메일 로그인 정보를 확인해 주세요.");
+      }
+      let verified;
+      try {
+        verified = verifyEmailWallet({ accessToken, identityToken, address }, { appId, verificationKey });
+      } catch {
+        throw new ApiError(401, "이메일 인증 또는 지갑 연결을 확인할 수 없습니다. 다시 로그인해 주세요.");
+      }
+      const account = await db.walletAccount.upsert({
+        where: { privySubject: verified.subject },
+        create: { privySubject: verified.subject, address: verified.address },
+        update: {},
+      }).catch(async error => {
+        if (error?.code !== "P2002") throw error;
+        const existing = await db.walletAccount.findUnique({ where: { privySubject: verified.subject } });
+        if (!existing) throw new ApiError(409, "다른 계정에 연결된 지갑입니다.");
+        return existing;
+      });
+      if (account.address !== verified.address) throw new ApiError(409, "가입할 때 만든 지갑으로 다시 연결해 주세요.");
+      await createSession(account.address, account.id, "email", verified.expiresAt.getTime());
+      return json({ address: account.address, loginMethod: "email" });
+    }
+    if (method === "GET" && route === "auth/me") {
+      const current = await session();
+      return json({ address: current?.address ?? null, loginMethod: current?.loginMethod ?? null });
+    }
     if (method === "POST" && route === "auth/logout") {
       const jar = await cookies();
       const token = jar.get("ticket_session")?.value;
@@ -76,8 +130,37 @@ async function handle(request: Request, context: { params: Promise<{ path: strin
       const user = await requireSession();
       return json({ trades: await readTrades(user.address), events: await readEvents() });
     }
-    if (method === "POST" && segments[0] === "events" && segments[2] === "metadata" && segments.length === 3 && /^[1-9]\d{0,8}$/.test(segments[1])) {
+    if (segments.length === 4 && segments[0] === "me" && segments[1] === "trades" && segments[3] === "timeline" && /^[1-9]\d{0,8}$/.test(segments[2])) {
       const user = await requireSession();
+      const evidence = await readTradeTimeline(BigInt(segments[2]), user.address);
+      return json(method === "POST" ? await explainEvidence(evidence, "timeline") : evidence);
+    }
+    if (method === "GET" && route === "ops/roles") {
+      return json(await operatorRoles((await requireSession()).address));
+    }
+    if (method === "POST" && route === "ops/poster") {
+      await requireOperator("organizer");
+      return json(await extractPoster(request));
+    }
+    if (method === "GET" && route === "ops/reviews") {
+      await requireOperator("admin");
+      const { instanceId } = deployment();
+      const trades = await db.trade.findMany({ where: { instanceId } });
+      return json({ reviews: tradeReviewCandidates(trades).slice(0, 30).map(reviewView) });
+    }
+    if (method === "POST" && segments.length === 4 && segments[0] === "ops" && segments[1] === "reviews" && segments[3] === "summary" && /^[1-9]\d{0,8}$/.test(segments[2])) {
+      await requireOperator("admin");
+      const { instanceId } = deployment();
+      const tradeId = Number(segments[2]);
+      const trade = await db.trade.findUnique({ where: { instanceId_tradeId: { instanceId, tradeId } } });
+      if (!trade) throw new ApiError(404, "검토할 거래를 찾을 수 없습니다.");
+      const history = await db.trade.findMany({ where: { instanceId, ticketId: trade.ticketId, tradeId: { lte: tradeId } } });
+      const review = tradeReviewCandidates(history).find(candidate => candidate.trade.tradeId === tradeId);
+      if (!review) throw new ApiError(404, "현재 검토 대상 거래가 아닙니다.");
+      return json(await summarizeReview(review));
+    }
+    if (method === "POST" && segments[0] === "events" && segments[2] === "metadata" && segments.length === 3 && /^[1-9]\d{0,8}$/.test(segments[1])) {
+      const user = await requireOperator("organizer");
       const config = deployment();
       const info = await chain.readContract({ address: config.address, abi: ticketAbi, functionName: "eventInfo", args: [BigInt(segments[1])] });
       if (info[0].toLowerCase() !== user.address) throw new ApiError(403, "이 행사의 발급자만 수정할 수 있습니다.");

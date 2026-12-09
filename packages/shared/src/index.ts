@@ -17,5 +17,14 @@ export type TicketView = {
 export type TradeView = {
   id: string; ticketId: string; eventId: string; buyer: string; seller: string;
   gross: string; fee: string; status: number; txHash: string; createdAt: string;
+  canRequestRefund?: boolean;
 };
 export type Deployment = { address: `0x${string}`; chainId: number; blockNumber: string; deployedAt: string; instanceId: string; admin: `0x${string}` };
+import { defineChain } from "viem";
+import { sepolia } from "viem/chains";
+export const localChain = defineChain({ id: 31337, name: "Hardhat Local", nativeCurrency: { name: "Test Ether", symbol: "ETH", decimals: 18 }, rpcUrls: { default: { http: ["http://127.0.0.1:8545"] } }, testnet: true });
+export function ticketChain(id?: string) {
+  if (!id || id === String(localChain.id)) return localChain;
+  if (id === String(sepolia.id)) return sepolia;
+  throw new Error("Ticket Chain supports only Hardhat Local and Sepolia.");
+}

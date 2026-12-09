@@ -10,12 +10,13 @@ import { compile } from "../packages/contracts/scripts/compile.js";
 const artifact = compile();
 const account = mnemonicToAccount("test test test test test test test test test test test junk");
 const publicClient = createPublicClient({ chain: hardhat, transport: http(process.env.RPC_URL) });
+if (await publicClient.getChainId() !== hardhat.id) throw new Error("Sample tickets require a local Hardhat chain.");
 const wallet = createWalletClient({ chain: hardhat, account, transport: http(process.env.RPC_URL) });
 const hash = await wallet.deployContract({ ...artifact, args: [account.address, account.address] });
 const receipt = await publicClient.waitForTransactionReceipt({ hash });
 if (!receipt.contractAddress || receipt.status !== "success") throw new Error("Contract deployment failed");
 const deployment = { address: receipt.contractAddress, chainId: 31337, blockNumber: receipt.blockNumber.toString(), deployedAt: new Date().toISOString(), instanceId: randomUUID(), admin: account.address };
-fs.writeFileSync(path.join(process.cwd(), ".local/deployment.json"), JSON.stringify(deployment, null, 2));
+fs.writeFileSync(path.resolve(process.cwd(), process.env.TICKET_DEPLOYMENT_FILE ?? ".local/deployment.json"), JSON.stringify(deployment, null, 2));
 const now = BigInt((await publicClient.getBlock()).timestamp);
 const samples = [
   { title: "인디 나이트 2026", category: "공연", location: "서울 · 라이브 스튜디오", posterTitle: "INDIE\nNIGHT\n2026", theme: "orange", price: "0.01", days: 14, description: "가까운 무대에서 만나는 새로운 음악. 자유석 티켓으로 나만의 라이브 나이트를 즐겨보세요." },

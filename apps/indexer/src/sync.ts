@@ -1,28 +1,34 @@
 import fs from "node:fs";
 import path from "node:path";
 import { createPublicClient, http } from "viem";
-import { hardhat } from "viem/chains";
+import { localChain, ticketChain } from "@ticket-chain/shared";
 import { ticketAbi } from "@ticket-chain/shared/abi";
 import type { Deployment } from "@ticket-chain/shared";
 import { db } from "@ticket-chain/database";
 
 export function getDeployment(): Deployment {
-  return JSON.parse(fs.readFileSync(path.join(process.env.TICKET_ROOT ?? process.cwd(), ".local/deployment.json"), "utf8"));
+  const file = path.resolve(process.env.TICKET_ROOT ?? process.cwd(), process.env.TICKET_DEPLOYMENT_FILE ?? ".local/deployment.json");
+  const deployment: Deployment = JSON.parse(fs.readFileSync(file, "utf8"));
+  if (deployment.chainId !== network.id) throw new Error("Indexer network and deployment do not match.");
+  return deployment;
 }
-export const chain = createPublicClient({ chain: hardhat, transport: http(process.env.RPC_URL ?? "http://127.0.0.1:8545") });
+const network = ticketChain(process.env.NEXT_PUBLIC_CHAIN_ID);
+const confirmationDepth = network.id === localChain.id ? 0n : 2n;
+export const chain = createPublicClient({ chain: network, transport: http(process.env.RPC_URL ?? network.rpcUrls.default.http[0]) });
 export async function syncOnce() {
   const deployment = getDeployment();
   const instanceId = deployment.instanceId;
   let cursor = await db.syncCursor.findUnique({ where: { instanceId } });
-  const head = await chain.getBlockNumber({ cacheTime: 0 });
-  // Local chain has immediate confirmation. Public deployment must configure a finality depth.
+  const tip = await chain.getBlockNumber({ cacheTime: 0 });
+  if (tip < confirmationDepth) return;
+  const head = tip - confirmationDepth;
   if (cursor) {
     const canonical = cursor.block <= head ? await chain.getBlock({ blockNumber: cursor.block }) : null;
     if (canonical?.hash !== cursor.blockHash) {
       await db.$transaction([
         db.ticket.deleteMany({ where: { instanceId } }), db.trade.deleteMany({ where: { instanceId } }),
         db.indexedLog.deleteMany({ where: { instanceId } }), db.syncCursor.delete({ where: { instanceId } }),
-        db.chainEvent.updateMany({ where: { instanceId }, data: { state: 0 } }),
+        db.chainEvent.updateMany({ where: { instanceId }, data: { state: 0, onChain: false } }),
       ]);
       cursor = null;
       console.warn("Chain reorganization detected; replaying projections from deployment block.");
@@ -50,8 +56,10 @@ export async function syncOnce() {
       switch (log.eventName) {
         case "EventCreated": {
           const a = log.args;
-          const data = { organizer: a.organizer.toLowerCase(), saleEndsAt: new Date(Number(a.saleEndsAt) * 1000), startsAt: new Date(Number(a.startsAt) * 1000), endsAt: new Date(Number(a.endsAt) * 1000), settlementAt: new Date(Number(a.settlementAt) * 1000), state: 0 };
-          await tx.chainEvent.upsert({ where: { key: idKey(a.eventId) }, create: { key: idKey(a.eventId), instanceId, chainEventId: Number(a.eventId), ...data }, update: data }); break;
+          const data = { organizer: a.organizer.toLowerCase(), saleEndsAt: new Date(Number(a.saleEndsAt) * 1000), startsAt: new Date(Number(a.startsAt) * 1000), endsAt: new Date(Number(a.endsAt) * 1000), settlementAt: new Date(Number(a.settlementAt) * 1000), state: 0, onChain: true, creationTxHash: log.transactionHash };
+          const previous = await tx.chainEvent.findUnique({ where: { key: idKey(a.eventId) } });
+          const resetMetadata = previous?.creationTxHash && previous.creationTxHash !== log.transactionHash ? { title: "새 행사", category: "공연", location: "장소 미등록", description: "", posterTitle: "LIVE", theme: "orange" } : {};
+          await tx.chainEvent.upsert({ where: { key: idKey(a.eventId) }, create: { key: idKey(a.eventId), instanceId, chainEventId: Number(a.eventId), ...data }, update: { ...data, ...resetMetadata } }); break;
         }
         case "TicketIssued": {
           const a = log.args;
@@ -68,6 +76,10 @@ export async function syncOnce() {
           await tx.ticket.update({ where: { key: idKey(a.ticketId) }, data: { owner: a.buyer.toLowerCase(), listingId: null, seller: null, price: null, primary: false } });
           await tx.trade.create({ data: { key: idKey(a.tradeId), instanceId, tradeId: Number(a.tradeId), eventId: Number(a.eventId), ticketId: Number(a.ticketId), buyer: a.buyer.toLowerCase(), seller: a.seller.toLowerCase(), gross: a.gross.toString(), fee: a.fee.toString(), txHash: log.transactionHash, createdAt: times.get(log.blockNumber)! } }); break;
         }
+        case "TicketUsed":
+          await tx.ticket.update({ where: { key: idKey(log.args.ticketId) }, data: { used: true } }); break;
+        case "TicketVoided":
+          await tx.ticket.deleteMany({ where: { key: idKey(log.args.ticketId) } }); break;
         case "EventCancelled":
         case "EventSettled":
           await tx.chainEvent.update({ where: { key: idKey(log.args.eventId) }, data: { state: log.eventName === "EventCancelled" ? 1 : 2 } }); break;
